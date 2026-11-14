@@ -15,6 +15,8 @@ export const useSettingsStore = create()(persist((set) => ({
     stealthStyle: 'blackout',
     stealthOnBlur: false,
     resourceMode: 'save-ram',
+    enableHoverPreview: true,
+    setEnableHoverPreview: (on) => set({ enableHoverPreview: on }),
     setResourceMode: (mode) => set({ resourceMode: mode }),
     setStealthShortcut: (combo) => set({ stealthShortcut: combo }),
     setStealthActive: (on) => set({ isStealthActive: on }),
@@ -31,5 +33,6 @@ export const useSettingsStore = create()(persist((set) => ({
         stealthStyle: s.stealthStyle,
         stealthOnBlur: s.stealthOnBlur,
         resourceMode: s.resourceMode,
+        enableHoverPreview: s.enableHoverPreview,
     }),
 }));

@@ -7,6 +7,7 @@ import { useWebRTCStore } from '../store/useWebRTCStore';
 import MediaViewer from './MediaViewer';
 import WatchPartyLobby from './WatchPartyLobby';
 import { ChatPanelBody } from './ChatPanel';
+import ImagePiPGallery from './ImagePiPGallery';
 /* ─────────────────────────────────────────────────────────────
  *  PiP STAGE
  * ─────────────────────────────────────────────────────────────
@@ -53,5 +54,5 @@ export default function PiPStage() {
        window shows the browser's default white behind transparent areas.
        h-screen/w-screen size it to the popout's own viewport, and flex-col
        lets each surface claim the full height with flex-1. */
-    _jsxs("div", { className: "flex h-screen w-screen flex-col overflow-hidden bg-base text-content", children: [content === 'grid' && _jsx(MediaViewer, { embedded: true }), content === 'party' && _jsx(WatchPartyLobby, { embedded: true }), content === 'chat' && _jsx(ChatPanelBody, { embedded: true })] }), pipWindow.document.body);
+    _jsxs("div", { className: "flex h-screen w-screen flex-col overflow-hidden bg-base text-content", children: [content === 'grid' && _jsx(MediaViewer, { embedded: true }), content === 'party' && _jsx(WatchPartyLobby, { embedded: true }), content === 'chat' && _jsx(ChatPanelBody, { embedded: true }), content === 'images' && _jsx(ImagePiPGallery, {})] }), pipWindow.document.body);
 }

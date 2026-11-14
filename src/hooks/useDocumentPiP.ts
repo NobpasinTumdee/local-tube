@@ -24,7 +24,13 @@ import { create } from 'zustand';
 
 /* Not in TypeScript's DOM lib yet (Chrome 116+). */
 interface DocumentPictureInPictureApi {
-  requestWindow: (opts?: { width?: number; height?: number; disallowReturnToOpener?: boolean }) => Promise<Window>;
+  requestWindow: (opts?: {
+    width?: number;
+    height?: number;
+    disallowReturnToOpener?: boolean;
+    /** Chrome 130+: open at the default spot and size rather than where the last popout was left. */
+    preferInitialWindowPlacement?: boolean;
+  }) => Promise<Window>;
   window: Window | null;
 }
 
@@ -52,7 +58,13 @@ export function isDocumentPiPSupported(): boolean {
  * is out replaces it. Each host component checks this to decide whether to
  * render itself in the main window or stand down and let PiPStage own it.
  */
-export type PiPContent = 'grid' | 'chat' | 'party';
+export type PiPContent = 'grid' | 'chat' | 'party' | 'images';
+
+export interface PiPOpenOptions {
+  width?: number;
+  height?: number;
+  preferInitialWindowPlacement?: boolean;
+}
 
 interface PiPStore {
   pipWindow: Window | null;
@@ -119,7 +131,7 @@ export interface DocumentPiPState {
   supported: boolean;
   pipWindow: Window | null;
   content: PiPContent | null;
-  open: (content: PiPContent, opts?: { width?: number; height?: number }) => Promise<Window | null>;
+  open: (content: PiPContent, opts?: PiPOpenOptions) => Promise<Window | null>;
   close: () => void;
   error: string | null;
 }
@@ -139,7 +151,7 @@ export function useDocumentPiP(): DocumentPiPState {
   }, [setPipWindow]);
 
   const open = useCallback(
-    async (what: PiPContent, opts?: { width?: number; height?: number }) => {
+    async (what: PiPContent, opts?: PiPOpenOptions) => {
       const dpip = api();
       if (!dpip) {
         setError('This browser has no Document Picture-in-Picture. Use Chrome or Edge 116+.');
@@ -160,6 +172,7 @@ export function useDocumentPiP(): DocumentPiPState {
         const w = await dpip.requestWindow({
           width: opts?.width ?? 640,
           height: opts?.height ?? 380,
+          ...(opts?.preferInitialWindowPlacement ? { preferInitialWindowPlacement: true } : {}),
         });
 
         /*

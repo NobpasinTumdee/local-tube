@@ -6,6 +6,7 @@ import { useWebRTCStore } from '../store/useWebRTCStore';
 import MediaViewer from './MediaViewer';
 import WatchPartyLobby from './WatchPartyLobby';
 import { ChatPanelBody } from './ChatPanel';
+import ImagePiPGallery from './ImagePiPGallery';
 
 /* ─────────────────────────────────────────────────────────────
  *  PiP STAGE
@@ -61,6 +62,7 @@ export default function PiPStage() {
       {content === 'grid' && <MediaViewer embedded />}
       {content === 'party' && <WatchPartyLobby embedded />}
       {content === 'chat' && <ChatPanelBody embedded />}
+      {content === 'images' && <ImagePiPGallery />}
     </div>,
     pipWindow.document.body,
   );

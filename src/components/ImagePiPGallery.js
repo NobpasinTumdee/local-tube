@@ -1,0 +1,75 @@
+import { jsx as _jsx, jsxs as _jsxs } from "react/jsx-runtime";
+import { useEffect, useRef, useState } from 'react';
+import { ZoomIn, ZoomOut, RotateCcw, X } from 'lucide-react';
+import { useStore } from '../store/useStore';
+import { useSettingsStore } from '../store/useSettingsStore';
+import { useImagePiPStore, removeImageFromPiP } from '../hooks/useImagePiP';
+import ZoomableImage, { MAX_ZOOM, MIN_ZOOM } from './ZoomableImage';
+/* ─────────────────────────────────────────────────────────────
+ *  IMAGE PiP GALLERY
+ * ─────────────────────────────────────────────────────────────
+ *  What PiPStage renders into the always-on-top window when its content is
+ *  'images': one tile per popped-out image, side by side, each zoomable and
+ *  pannable on its own so details can be lined up for comparison.
+ *
+ *  Up to three sit in a single row (the natural "compare" arrangement);
+ *  more than that wrap onto a second row.
+ * ───────────────────────────────────────────────────────────── */
+export default function ImagePiPGallery() {
+    const ids = useImagePiPStore((s) => s.ids);
+    /*
+     * The privacy screen is portalled into the main document only, so on its
+     * own it would blank the app while these images kept floating on top of
+     * every other window — the one place a panic key most needs to reach.
+     * Covered rather than unmounted, so zoom and pan survive coming back.
+     */
+    const stealth = useSettingsStore((s) => s.isStealthActive);
+    const cols = ids.length <= 3 ? Math.max(1, ids.length) : Math.ceil(ids.length / 2);
+    return (_jsxs("div", { className: "relative min-h-0 flex-1 bg-black", children: [_jsx("div", { className: "grid h-full w-full gap-px bg-white/10", style: { gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gridAutoRows: 'minmax(0, 1fr)' }, children: ids.map((id) => (_jsx(Tile, { id: id }, id))) }), stealth && _jsx("div", { className: "absolute inset-0 z-50 bg-black" })] }));
+}
+function Tile({ id }) {
+    const entry = useStore((s) => s.videos.find((v) => v.id === id));
+    const zoomRef = useRef(null);
+    const [scale, setScale] = useState(1);
+    const [url, setUrl] = useState(null);
+    const [failed, setFailed] = useState(false);
+    /*
+     * Each tile owns its blob URL and revokes it when the tile goes away. The
+     * URL is minted in the main window's realm, which the popout shares, so
+     * it resolves there without any hand-off.
+     */
+    useEffect(() => {
+        if (!entry) {
+            /* The library was re-scanned and this file is no longer in it. */
+            removeImageFromPiP(id);
+            return;
+        }
+        let cancelled = false;
+        let created;
+        setFailed(false);
+        entry.handle
+            .getFile()
+            .then((file) => {
+            if (cancelled)
+                return;
+            created = URL.createObjectURL(file);
+            setUrl(created);
+        })
+            .catch(() => {
+            if (!cancelled)
+                setFailed(true);
+        });
+        return () => {
+            cancelled = true;
+            setUrl(null);
+            if (created)
+                URL.revokeObjectURL(created);
+        };
+    }, [entry, id]);
+    if (!entry)
+        return null;
+    return (_jsxs("div", { className: "group/tile relative min-h-0 min-w-0 overflow-hidden bg-black", children: [url ? (_jsx(ZoomableImage, { ref: zoomRef, src: url, alt: entry.title, onScaleChange: setScale })) : (_jsx("div", { className: "flex h-full w-full items-center justify-center text-xs text-white/40", children: failed ? 'Could not load image.' : (_jsx("span", { className: "h-6 w-6 animate-spin rounded-full border-2 border-white/10 border-t-white/50" })) })), _jsxs("div", { className: "pointer-events-none absolute inset-x-0 top-0 flex items-center gap-1 bg-gradient-to-b from-black/80 to-transparent px-2 pb-6 pt-1.5 opacity-0 transition-opacity duration-150 group-hover/tile:opacity-100", children: [_jsx("p", { className: "min-w-0 flex-1 truncate text-[11px] font-medium text-white/85", title: entry.title, children: entry.title }), _jsxs("span", { className: "shrink-0 text-[10px] tabular-nums text-white/50", children: [Math.round(scale * 100), "%"] }), _jsx(TileBtn, { label: "Zoom out", disabled: scale <= MIN_ZOOM, onClick: () => zoomRef.current?.zoomOut(), children: _jsx(ZoomOut, { className: "h-3.5 w-3.5" }) }), _jsx(TileBtn, { label: "Zoom in", disabled: scale >= MAX_ZOOM, onClick: () => zoomRef.current?.zoomIn(), children: _jsx(ZoomIn, { className: "h-3.5 w-3.5" }) }), _jsx(TileBtn, { label: "Reset zoom", disabled: scale <= MIN_ZOOM, onClick: () => zoomRef.current?.reset(), children: _jsx(RotateCcw, { className: "h-3.5 w-3.5" }) }), _jsx(TileBtn, { label: "Close this image", onClick: () => removeImageFromPiP(id), children: _jsx(X, { className: "h-3.5 w-3.5" }) })] })] }));
+}
+function TileBtn({ label, disabled, onClick, children, }) {
+    return (_jsx("button", { type: "button", onClick: onClick, disabled: disabled, "aria-label": label, title: label, className: "pointer-events-auto flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-black/55 text-white/85 transition hover:bg-black/85 hover:text-white disabled:opacity-35", children: children }));
+}

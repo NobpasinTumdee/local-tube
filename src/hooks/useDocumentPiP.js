@@ -94,6 +94,7 @@ export function useDocumentPiP() {
             const w = await dpip.requestWindow({
                 width: opts?.width ?? 640,
                 height: opts?.height ?? 380,
+                ...(opts?.preferInitialWindowPlacement ? { preferInitialWindowPlacement: true } : {}),
             });
             /*
              * Reset the popout's html/body before anything else lands. The fresh

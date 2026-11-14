@@ -1,9 +1,10 @@
-import { jsx as _jsx, jsxs as _jsxs } from "react/jsx-runtime";
+import { jsx as _jsx, jsxs as _jsxs, Fragment as _Fragment } from "react/jsx-runtime";
 import { memo, useRef, useEffect, useState, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { Image as ImageIcon, Film, PlaySquare, Volume2, VolumeX, Plus, Play, Clock, Heart, ListPlus, Check, Tag, Hash, X, Lock } from 'lucide-react';
 import { useStore, normalizeTag } from '../store/useStore';
 import { useVaultStore } from '../store/useVaultStore';
+import { useSettingsStore } from '../store/useSettingsStore';
 import { generateThumbnail, generateImageThumbnail, thumbnailQueue, isAbortError } from '../utils/generateThumbnail';
 import { rememberThumbnail, touchThumbnail } from '../utils/thumbnailCache';
 import { useInViewport } from '../hooks/useInViewport';
@@ -11,6 +12,37 @@ import SkeletonTile from './SkeletonTile';
 import { formatDuration, formatRelative, formatResolution } from '../utils/format';
 import { DND_MEDIA_ID } from '../utils/layoutGrid';
 const HOVER_DELAY_MS = 500;
+/** Must match the `scale-105` on the pop-out, so the viewport clamp accounts for it. */
+const POP_SCALE = 1.05;
+const POP_MARGIN = 12;
+/**
+ * Where the pop-out lands: a box of the media's natural aspect ratio that
+ * just covers the card's (cropped) slot, centred on it. Covering rather than
+ * fitting inside means the slot never peeks out from behind — a 9:16 clip in
+ * a 16:9 slot grows downward and upward to its real shape instead of
+ * shrinking to a sliver. Then it is scaled down and nudged as needed so the
+ * whole thing, including the 5% scale-up, stays on screen.
+ */
+function popOutBox(slot, aspect) {
+    const slotAspect = slot.width / slot.height;
+    let width = aspect >= slotAspect ? slot.height * aspect : slot.width;
+    let height = width / aspect;
+    const maxW = (window.innerWidth - POP_MARGIN * 2) / POP_SCALE;
+    const maxH = (window.innerHeight - POP_MARGIN * 2) / POP_SCALE;
+    const k = Math.min(1, maxW / width, maxH / height);
+    width *= k;
+    height *= k;
+    /* The scale grows the box by this much on each side. */
+    const padX = (width * (POP_SCALE - 1)) / 2 + POP_MARGIN;
+    const padY = (height * (POP_SCALE - 1)) / 2 + POP_MARGIN;
+    const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), Math.max(lo, hi));
+    return {
+        left: clamp(slot.left + slot.width / 2 - width / 2, padX, window.innerWidth - width - padX),
+        top: clamp(slot.top + slot.height / 2 - height / 2, padY, window.innerHeight - height - padY),
+        width,
+        height,
+    };
+}
 /* Stable identity: returning a fresh [] from the selector would make the
    store think the value changed on every render. */
 const EMPTY_PLAYLISTS = [];
@@ -153,7 +185,29 @@ function MediaCard({ video }) {
             setTagSuggestions((s) => s.filter((t) => t !== norm));
     };
     const isImage = video.mediaType === 'image';
-    /* ── hover preview state (videos only) ── */
+    /*
+     * ── hover preview state ──
+     * Two modes, chosen by the `enableHoverPreview` setting:
+     *  - on:  the card pops out of its slot at the media's natural aspect ratio
+     *         (videos play there; images show the full-resolution file).
+     *  - off: the original behaviour — videos play inside the cropped slot,
+     *         images do nothing.
+     */
+    const enableHoverPreview = useSettingsStore((s) => s.enableHoverPreview);
+    const thumbBoxRef = useRef(null);
+    /* True between mouseenter and mouseleave. The preview starts after awaits
+       (the hover delay, then getFile), and without this a quick pass over a
+       card would open a preview after the cursor had already gone. */
+    const hoveringRef = useRef(false);
+    /* `from` is the slot the card occupies, `to` where the pop-out lands. It
+       mounts at `from` and transitions to `to`, so it grows out of the card. */
+    const [pop, setPop] = useState(null);
+    const [popOpen, setPopOpen] = useState(false);
+    const naturalAspect = meta?.width && meta?.height
+        ? meta.width / meta.height
+        : imgDims
+            ? imgDims.w / imgDims.h
+            : undefined;
     const previewVideoRef = useRef(null);
     const hoverTimerRef = useRef();
     const previewUrlRef = useRef(null);
@@ -245,10 +299,23 @@ function MediaCard({ video }) {
         };
     }, []);
     const startPreview = useCallback(async () => {
+        if (!hoveringRef.current)
+            return;
+        if (enableHoverPreview) {
+            /* Pop out straight away with the thumbnail; the video / full image
+               fades in on top once the file is open. */
+            const r = thumbBoxRef.current?.getBoundingClientRect();
+            if (r && r.width > 0 && r.height > 0) {
+                const from = { left: r.left, top: r.top, width: r.width, height: r.height };
+                setPop({ from, to: popOutBox(from, naturalAspect ?? r.width / r.height) });
+            }
+        }
         if (previewUrlRef.current)
             return;
         try {
             const file = await video.handle.getFile();
+            if (!hoveringRef.current || previewUrlRef.current)
+                return;
             const url = URL.createObjectURL(file);
             previewUrlRef.current = url;
             setPreviewUrl(url);
@@ -256,8 +323,9 @@ function MediaCard({ video }) {
         catch {
             /* silent — fallback to thumbnail */
         }
-    }, [video]);
+    }, [video, enableHoverPreview, naturalAspect]);
     const stopPreview = useCallback(() => {
+        hoveringRef.current = false;
         clearTimeout(hoverTimerRef.current);
         const el = previewVideoRef.current;
         if (el) {
@@ -266,15 +334,49 @@ function MediaCard({ video }) {
             }
             catch { /* noop */ }
         }
+        setPop(null);
         setPreviewUrl(null);
         if (previewUrlRef.current) {
             URL.revokeObjectURL(previewUrlRef.current);
             previewUrlRef.current = null;
         }
     }, []);
+    /*
+     * While popped out: flip to the expanded box a frame after mounting (so the
+     * transition has a starting point to animate from), and close on any scroll
+     * or resize — the pop-out is fixed to the viewport at coordinates measured
+     * from the card, and both of those move the card out from under it.
+     */
+    useEffect(() => {
+        if (!pop) {
+            setPopOpen(false);
+            return;
+        }
+        let inner = 0;
+        const outer = requestAnimationFrame(() => {
+            inner = requestAnimationFrame(() => setPopOpen(true));
+        });
+        window.addEventListener('scroll', stopPreview, true);
+        window.addEventListener('resize', stopPreview);
+        return () => {
+            cancelAnimationFrame(outer);
+            cancelAnimationFrame(inner);
+            window.removeEventListener('scroll', stopPreview, true);
+            window.removeEventListener('resize', stopPreview);
+        };
+        /* Keyed on open/closed, not on `pop` itself: correcting the target box
+           once real dimensions arrive must not restart the animation. */
+    }, [!!pop, stopPreview]);
+    /** Dimensions were unknown when the pop-out opened — re-aim it now that the media has loaded. */
+    const correctPopAspect = (mw, mh) => {
+        if (naturalAspect || !mw || !mh)
+            return;
+        setPop((p) => (p ? { from: p.from, to: popOutBox(p.from, mw / mh) } : p));
+    };
     const onMouseEnter = () => {
-        if (isImage)
-            return; // images: no hover preview
+        if (isImage && !enableHoverPreview)
+            return; // images only preview as a pop-out
+        hoveringRef.current = true;
         clearTimeout(hoverTimerRef.current);
         hoverTimerRef.current = setTimeout(startPreview, HOVER_DELAY_MS);
     };
@@ -300,6 +402,11 @@ function MediaCard({ video }) {
         else
             playVideo(video.id);
     }
+    /* The in-slot video only exists when the pop-out is not showing it. */
+    const inlineVideo = !!previewUrl && !pop && !isImage;
+    /* Rendered in the card's corner normally, and on top of the pop-out while
+       that is covering the card. Never both, so the button refs stay unique. */
+    const actionButtons = (_jsxs(_Fragment, { children: [previewUrl && !isImage && (_jsx("button", { onClick: (e) => { e.stopPropagation(); setPreviewMuted((m) => !m); }, className: "flex h-8 w-8 items-center justify-center rounded-full bg-black/60 text-white/90 backdrop-blur-sm transition hover:bg-black/90", "aria-label": previewMuted ? 'Unmute preview' : 'Mute preview', children: previewMuted ? _jsx(VolumeX, { className: "h-4 w-4" }) : _jsx(Volume2, { className: "h-4 w-4" }) })), _jsx("button", { onClick: (e) => { e.stopPropagation(); toggleFavorite(video.id); }, className: `flex h-8 w-8 items-center justify-center rounded-full backdrop-blur-sm transition ${isFav ? 'bg-black/60 text-primary' : 'bg-black/50 text-white/90 hover:bg-black/80'}`, "aria-label": isFav ? 'Remove from favorites' : 'Add to favorites', title: isFav ? 'Unfavorite' : 'Favorite', children: _jsx(Heart, { className: `h-4 w-4 ${isFav ? 'fill-current' : ''}` }) }), _jsx("button", { ref: plBtnRef, onClick: openPlaylistMenu, className: `flex h-8 w-8 items-center justify-center rounded-full backdrop-blur-sm transition ${menuOpen ? 'bg-black/80 text-white' : 'bg-black/50 text-white/90 hover:bg-black/80'}`, "aria-label": "Add to playlist", title: "Add to playlist", children: _jsx(ListPlus, { className: "h-4 w-4" }) }), _jsx("button", { ref: tagBtnRef, onClick: openTagMenu, className: `flex h-8 w-8 items-center justify-center rounded-full backdrop-blur-sm transition ${tagMenuOpen ? 'bg-black/80 text-white' : 'bg-black/50 text-white/90 hover:bg-black/80'}`, "aria-label": "Edit tags", title: "Tags", children: _jsx(Tag, { className: "h-4 w-4" }) })] }));
     /*
      * Off-screen: the placeholder only. Everything expensive about a card —
      * the decoded <img>, the hover handlers, the drag wiring, the portals —
@@ -322,23 +429,24 @@ function MediaCard({ video }) {
         /* Videos and images are both draggable onto a specific grid slot */
         draggable: layoutTarget, onDragStart: layoutTarget
             ? (e) => {
+                stopPreview();
                 e.dataTransfer.setData(DND_MEDIA_ID, video.id);
                 e.dataTransfer.effectAllowed = 'copy';
             }
-            : undefined, children: [_jsxs("div", { className: `relative overflow-hidden rounded-2xl bg-content/[0.04] shadow-lg shadow-black/20 ring-1 ring-content/[0.06] transition-all duration-300 ease-out will-change-transform group-hover:-translate-y-1 group-hover:scale-[1.03] group-hover:shadow-2xl group-hover:shadow-black/40 group-hover:ring-primary/30 ${aspectClass}`, children: [lqip && (_jsx("img", { src: lqip, alt: "", "aria-hidden": "true", className: `absolute inset-0 h-full w-full scale-110 object-cover blur-xl transition-opacity duration-500 ${thumb ? 'opacity-0' : 'opacity-70'}` })), thumb ? (_jsx("img", { src: thumb, alt: video.title, onLoad: (e) => {
+            : undefined, children: [_jsxs("div", { ref: thumbBoxRef, className: `relative overflow-hidden rounded-2xl bg-content/[0.04] shadow-lg shadow-black/20 ring-1 ring-content/[0.06] transition-all duration-300 ease-out will-change-transform group-hover:-translate-y-1 group-hover:scale-[1.03] group-hover:shadow-2xl group-hover:shadow-black/40 group-hover:ring-primary/30 ${aspectClass}`, children: [lqip && (_jsx("img", { src: lqip, alt: "", "aria-hidden": "true", className: `absolute inset-0 h-full w-full scale-110 object-cover blur-xl transition-opacity duration-500 ${thumb ? 'opacity-0' : 'opacity-70'}` })), thumb ? (_jsx("img", { src: thumb, alt: video.title, onLoad: (e) => {
                             if (isImage && !imgDims) {
                                 const t = e.currentTarget;
                                 if (t.naturalWidth)
                                     setImgDims({ w: t.naturalWidth, h: t.naturalHeight });
                             }
-                        }, className: `relative h-full w-full object-cover opacity-100 transition-opacity duration-300 ${previewUrl ? 'opacity-0' : ''}`, loading: "lazy" })) : failed ? (_jsx("div", { className: "flex h-full w-full items-center justify-center", children: _jsx(PlaySquare, { className: "h-10 w-10 text-content/10", strokeWidth: 1.5 }) })) : lqip ? null : (
+                        }, className: `relative h-full w-full object-cover opacity-100 transition-opacity duration-300 ${inlineVideo ? 'opacity-0' : ''}`, loading: "lazy" })) : failed ? (_jsx("div", { className: "flex h-full w-full items-center justify-center", children: _jsx(PlaySquare, { className: "h-10 w-10 text-content/10", strokeWidth: 1.5 }) })) : lqip ? null : (
                     /* Nothing to show yet. Once the blurred frame arrives it takes over,
                        so the shimmer only covers the gap before the first decode. */
-                    _jsx("div", { className: "absolute inset-0", children: _jsx(SkeletonTile, { active: true, bare: true, fill: true }) })), previewUrl && (_jsx("video", { ref: previewVideoRef, src: previewUrl, autoPlay: true, muted: previewMuted, loop: true, playsInline: true, className: "absolute inset-0 h-full w-full bg-black object-cover", onCanPlay: () => {
+                    _jsx("div", { className: "absolute inset-0", children: _jsx(SkeletonTile, { active: true, bare: true, fill: true }) })), inlineVideo && previewUrl && (_jsx("video", { ref: previewVideoRef, src: previewUrl, autoPlay: true, muted: previewMuted, loop: true, playsInline: true, className: "absolute inset-0 h-full w-full bg-black object-cover", onCanPlay: () => {
                             const el = previewVideoRef.current;
                             if (el)
                                 el.play().catch(() => { });
-                        } })), _jsxs("span", { className: "absolute left-2 top-2 z-10 flex items-center gap-1 rounded-md bg-black/55 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white/90 backdrop-blur-sm", children: [isImage ? _jsx(ImageIcon, { className: "h-3 w-3" }) : _jsx(Film, { className: "h-3 w-3" }), isImage ? 'Photo' : 'Video'] }), !isImage && !previewUrl && (_jsx("div", { className: "pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-300 group-hover:opacity-100", children: _jsx("span", { className: "flex h-14 w-14 items-center justify-center rounded-full bg-black/40 text-white backdrop-blur-sm ring-1 ring-white/20", children: _jsx(Play, { className: "ml-0.5 h-6 w-6 fill-current" }) }) })), _jsxs("div", { className: `absolute right-2 top-2 z-30 flex items-center gap-1.5 transition-opacity ${isFav || menuOpen ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`, children: [previewUrl && (_jsx("button", { onClick: (e) => { e.stopPropagation(); setPreviewMuted((m) => !m); }, className: "flex h-8 w-8 items-center justify-center rounded-full bg-black/60 text-white/90 backdrop-blur-sm transition hover:bg-black/90", "aria-label": previewMuted ? 'Unmute preview' : 'Mute preview', children: previewMuted ? _jsx(VolumeX, { className: "h-4 w-4" }) : _jsx(Volume2, { className: "h-4 w-4" }) })), _jsx("button", { onClick: (e) => { e.stopPropagation(); toggleFavorite(video.id); }, className: `flex h-8 w-8 items-center justify-center rounded-full backdrop-blur-sm transition ${isFav ? 'bg-black/60 text-primary' : 'bg-black/50 text-white/90 hover:bg-black/80'}`, "aria-label": isFav ? 'Remove from favorites' : 'Add to favorites', title: isFav ? 'Unfavorite' : 'Favorite', children: _jsx(Heart, { className: `h-4 w-4 ${isFav ? 'fill-current' : ''}` }) }), _jsx("button", { ref: plBtnRef, onClick: openPlaylistMenu, className: `flex h-8 w-8 items-center justify-center rounded-full backdrop-blur-sm transition ${menuOpen ? 'bg-black/80 text-white' : 'bg-black/50 text-white/90 hover:bg-black/80'}`, "aria-label": "Add to playlist", title: "Add to playlist", children: _jsx(ListPlus, { className: "h-4 w-4" }) }), _jsx("button", { ref: tagBtnRef, onClick: openTagMenu, className: `flex h-8 w-8 items-center justify-center rounded-full backdrop-blur-sm transition ${tagMenuOpen ? 'bg-black/80 text-white' : 'bg-black/50 text-white/90 hover:bg-black/80'}`, "aria-label": "Edit tags", title: "Tags", children: _jsx(Tag, { className: "h-4 w-4" }) })] }), menuOpen && menuPos && createPortal(_jsxs("div", { ref: menuRef, className: "fixed z-[300] w-60 overflow-hidden rounded-xl border border-content/10 bg-surface/95 shadow-2xl shadow-black/50 backdrop-blur-xl", style: { top: menuPos.top, right: menuPos.right }, onClick: (e) => e.stopPropagation(), children: [_jsx("div", { className: "border-b border-content/10 px-3 py-2 text-xs font-semibold uppercase tracking-wide text-content/50", children: "Add to playlist" }), _jsxs("div", { className: "max-h-56 overflow-y-auto py-1 scrollbar-thin", children: [playlists.length === 0 && (_jsx("p", { className: "px-3 py-2 text-xs text-content/40", children: "No playlists yet \u2014 create one below." })), playlists.map((p) => {
+                        } })), _jsxs("span", { className: "absolute left-2 top-2 z-10 flex items-center gap-1 rounded-md bg-black/55 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white/90 backdrop-blur-sm", children: [isImage ? _jsx(ImageIcon, { className: "h-3 w-3" }) : _jsx(Film, { className: "h-3 w-3" }), isImage ? 'Photo' : 'Video'] }), !isImage && !previewUrl && (_jsx("div", { className: "pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-300 group-hover:opacity-100", children: _jsx("span", { className: "flex h-14 w-14 items-center justify-center rounded-full bg-black/40 text-white backdrop-blur-sm ring-1 ring-white/20", children: _jsx(Play, { className: "ml-0.5 h-6 w-6 fill-current" }) }) })), !pop && (_jsx("div", { className: `absolute right-2 top-2 z-30 flex items-center gap-1.5 transition-opacity ${isFav || menuOpen ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`, children: actionButtons })), pop && createPortal(_jsxs(_Fragment, { children: [_jsxs("div", { className: `pointer-events-none fixed z-50 overflow-hidden rounded-xl bg-black shadow-2xl shadow-black/60 ring-2 ring-white/20 transition-all duration-200 ease-out ${popOpen ? 'scale-105 opacity-100' : 'scale-100 opacity-0'}`, style: popOpen ? pop.to : pop.from, children: [thumb && (_jsx("img", { src: thumb, alt: "", "aria-hidden": "true", className: "absolute inset-0 h-full w-full object-cover" })), previewUrl && (isImage ? (_jsx("img", { src: previewUrl, alt: video.title, onLoad: (e) => correctPopAspect(e.currentTarget.naturalWidth, e.currentTarget.naturalHeight), className: "absolute inset-0 h-full w-full object-cover" })) : (_jsx("video", { ref: previewVideoRef, src: previewUrl, autoPlay: true, muted: previewMuted, loop: true, playsInline: true, className: "absolute inset-0 h-full w-full object-cover", onLoadedMetadata: (e) => correctPopAspect(e.currentTarget.videoWidth, e.currentTarget.videoHeight), onCanPlay: (e) => { e.currentTarget.play().catch(() => { }); } }))), _jsx("div", { className: "absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/40 to-transparent px-3 pb-2.5 pt-10", children: _jsxs("div", { className: "flex flex-wrap items-center gap-1.5", children: [!isImage && dur != null && dur > 0 && (_jsxs(MetaChip, { children: [_jsx(Clock, { className: "h-3 w-3" }), formatDuration(dur)] })), resolution && _jsx(MetaChip, { children: resolution }), _jsx(MetaChip, { children: formatRelative(video.lastModified) })] }) })] }), _jsx("div", { className: "fixed z-[51] flex -translate-x-full items-center gap-1.5", style: { top: pop.from.top + 8, left: pop.from.left + pop.from.width - 8 }, children: actionButtons })] }), document.body), menuOpen && menuPos && createPortal(_jsxs("div", { ref: menuRef, className: "fixed z-[300] w-60 overflow-hidden rounded-xl border border-content/10 bg-surface/95 shadow-2xl shadow-black/50 backdrop-blur-xl", style: { top: menuPos.top, right: menuPos.right }, onClick: (e) => e.stopPropagation(), children: [_jsx("div", { className: "border-b border-content/10 px-3 py-2 text-xs font-semibold uppercase tracking-wide text-content/50", children: "Add to playlist" }), _jsxs("div", { className: "max-h-56 overflow-y-auto py-1 scrollbar-thin", children: [playlists.length === 0 && (_jsx("p", { className: "px-3 py-2 text-xs text-content/40", children: "No playlists yet \u2014 create one below." })), playlists.map((p) => {
                                         const has = p.mediaIds.includes(video.id);
                                         return (_jsxs("button", { onClick: () => togglePlaylistItem(p.id, video.id), className: "flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm text-content/80 transition hover:bg-content/10", children: [_jsx("span", { className: `flex h-4 w-4 shrink-0 items-center justify-center rounded border ${has ? 'border-primary bg-primary text-white' : 'border-content/30'}`, children: has && _jsx(Check, { className: "h-3 w-3", strokeWidth: 3 }) }), _jsx("span", { className: "min-w-0 flex-1 truncate", children: p.title }), _jsx("span", { className: "text-[10px] tabular-nums text-content/30", children: p.mediaIds.length })] }, p.id));
                                     })] }), _jsx(VaultMenuItem, { mediaId: video.id }), _jsxs("div", { className: "flex items-center gap-1 border-t border-content/10 p-2", children: [_jsx("input", { value: newName, onChange: (e) => setNewName(e.target.value), onKeyDown: (e) => { if (e.key === 'Enter') {

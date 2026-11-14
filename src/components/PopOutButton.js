@@ -19,6 +19,7 @@ const SIZES = {
     grid: { width: 720, height: 460 },
     chat: { width: 420, height: 620 },
     party: { width: 720, height: 520 },
+    images: { width: 520, height: 520 },
 };
 export default function PopOutButton({ content, title, className = '' }) {
     const { supported, pipWindow, content: current, open, close } = useDocumentPiP();

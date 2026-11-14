@@ -1,6 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ZoomIn, ZoomOut, RotateCcw, PictureInPicture2 } from 'lucide-react';
 import { useStore } from '../store/useStore';
+import { useImagePiP } from '../hooks/useImagePiP';
 import { formatSize, formatRelative } from '../utils/format';
+import ZoomableImage, { MAX_ZOOM, MIN_ZOOM, type ZoomableImageHandle } from './ZoomableImage';
 
 export default function ImageViewer() {
   const currentImageId = useStore((s) => s.currentImageId);
@@ -27,6 +30,14 @@ export default function ImageViewer() {
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
+  /* zoom / pan lives in ZoomableImage; this only mirrors the factor for the toolbar */
+  const zoomRef = useRef<ZoomableImageHandle>(null);
+  const [zoom, setZoom] = useState(1);
+
+  /* floating always-on-top window */
+  const pip = useImagePiP();
+  const meta = useStore((s) => (currentImageId ? s.videoMeta[currentImageId] : undefined));
+
   /* load blob URL whenever image changes */
   useEffect(() => {
     if (!image) return;
@@ -34,14 +45,20 @@ export default function ImageViewer() {
     let url: string | undefined;
     let cancelled = false;
     (async () => {
-      const f = await image.handle.getFile();
-      url = URL.createObjectURL(f);
-      if (!cancelled) setObjectUrl(url);
-      setLoading(false);
+      try {
+        const f = await image.handle.getFile();
+        if (cancelled) return;
+        url = URL.createObjectURL(f);
+        setObjectUrl(url);
+      } catch {
+        /* falls through to the "Could not load image." state */
+      }
+      if (!cancelled) setLoading(false);
     })();
     return () => {
       cancelled = true;
       setObjectUrl(null);
+      setZoom(1);
       if (url) URL.revokeObjectURL(url);
     };
   }, [image]);
@@ -53,6 +70,10 @@ export default function ImageViewer() {
       if (e.key === 'Escape') { closeImage(); return; }
       if (e.key === 'ArrowRight' && siblings[currentIdx + 1]) viewImage(siblings[currentIdx + 1].id);
       if (e.key === 'ArrowLeft'  && siblings[currentIdx - 1]) viewImage(siblings[currentIdx - 1].id);
+      if (e.ctrlKey || e.metaKey || e.altKey) return; // leave the browser's own Ctrl +/-/0 alone
+      if (e.key === '+' || e.key === '=') zoomRef.current?.zoomIn();
+      if (e.key === '-' || e.key === '_') zoomRef.current?.zoomOut();
+      if (e.key === '0') zoomRef.current?.reset();
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -62,6 +83,10 @@ export default function ImageViewer() {
 
   const hasPrev = currentIdx > 0;
   const hasNext = currentIdx < siblings.length - 1;
+  const floating = pip.isPoppedOut(image.id);
+  const aspect = meta?.width && meta?.height ? meta.width / meta.height : undefined;
+  const toolBtn =
+    'flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-content/60 transition hover:bg-content/10 hover:text-content disabled:pointer-events-none disabled:opacity-30';
 
   return (
     <div className="fixed inset-0 z-[100] flex flex-col bg-base">
@@ -84,6 +109,75 @@ export default function ImageViewer() {
           </p>
         </div>
 
+        {/* ── Zoom controls (also: wheel, double-click, + / − / 0) ── */}
+        <div className="flex shrink-0 items-center">
+          <button
+            onClick={() => zoomRef.current?.zoomOut()}
+            disabled={!objectUrl || zoom <= MIN_ZOOM}
+            className={toolBtn}
+            aria-label="Zoom out"
+            title="Zoom out (−)"
+          >
+            <ZoomOut className="h-[18px] w-[18px]" />
+          </button>
+          <span
+            className="w-11 text-center text-xs font-medium tabular-nums text-content/60"
+            aria-live="polite"
+            title="Scroll to zoom, drag to pan, double-click to toggle"
+          >
+            {Math.round(zoom * 100)}%
+          </span>
+          <button
+            onClick={() => zoomRef.current?.zoomIn()}
+            disabled={!objectUrl || zoom >= MAX_ZOOM}
+            className={toolBtn}
+            aria-label="Zoom in"
+            title="Zoom in (+)"
+          >
+            <ZoomIn className="h-[18px] w-[18px]" />
+          </button>
+          <button
+            onClick={() => zoomRef.current?.reset()}
+            disabled={!objectUrl || zoom <= MIN_ZOOM}
+            className={toolBtn}
+            aria-label="Reset zoom"
+            title="Reset zoom (0)"
+          >
+            <RotateCcw className="h-[18px] w-[18px]" />
+          </button>
+        </div>
+
+        {/* ── Pop out into the floating always-on-top window ──
+            Hidden where Document PiP does not exist, rather than shown dead.
+            popOut() is called with nothing awaited before it: opening the
+            window consumes the click's user gesture. */}
+        {pip.supported && (
+          <button
+            onClick={() => {
+              if (floating) pip.remove(image.id);
+              else void pip.popOut(image.id, aspect);
+            }}
+            aria-pressed={floating}
+            title={
+              floating
+                ? 'Remove from the floating window'
+                : pip.ids.length > 0
+                  ? 'Add to the floating window, next to the others'
+                  : 'Float this image above all other windows'
+            }
+            className={`flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition ${
+              floating
+                ? 'bg-primary/15 text-primary hover:bg-primary/25'
+                : 'bg-content/[0.06] text-content/80 hover:bg-content/10 hover:text-content'
+            }`}
+          >
+            <PictureInPicture2 className="h-4 w-4" />
+            <span className="hidden sm:inline">
+              {floating ? 'Floating' : pip.ids.length > 0 ? 'Add to PiP' : 'Pop Out (PiP)'}
+            </span>
+          </button>
+        )}
+
         {/* counter */}
         {siblings.length > 1 && (
           <span className="shrink-0 text-xs tabular-nums text-content/40">
@@ -93,18 +187,11 @@ export default function ImageViewer() {
       </div>
 
       {/* ── Main image area ── */}
-      <div className="relative flex flex-1 items-center justify-center overflow-hidden">
+      <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden">
         {loading ? (
           <div className="h-10 w-10 animate-spin rounded-full border-2 border-content/10 border-t-content/40" />
         ) : objectUrl ? (
-          <img
-            key={objectUrl}
-            src={objectUrl}
-            alt={image.title}
-            className="max-h-full max-w-full object-contain select-none"
-            style={{ height: 'calc(100vh - 3.5rem)' }}
-            draggable={false}
-          />
+          <ZoomableImage ref={zoomRef} src={objectUrl} alt={image.title} onScaleChange={setZoom} />
         ) : (
           <p className="text-content/30">Could not load image.</p>
         )}

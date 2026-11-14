@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Download, Upload, Database, AlertTriangle, Check, Heart, ListMusic, Tag, EyeOff, Keyboard, Palette } from 'lucide-react';
+import { X, Download, Upload, Database, AlertTriangle, Check, Heart, ListMusic, Tag, EyeOff, Keyboard, Palette, Maximize2 } from 'lucide-react';
 import { useStore } from '../store/useStore';
 import ThemePicker from './ThemeSwitcher';
 import { useSettingsStore, type StealthStyle, type ResourceMode } from '../store/useSettingsStore';
@@ -94,6 +94,10 @@ export default function SettingsModal({ open, onClose }: Props) {
 
           <div className="my-6 h-px bg-content/10" />
 
+          <DisplaySettings />
+
+          <div className="my-6 h-px bg-content/10" />
+
           <StealthSettings />
 
           <div className="my-6 h-px bg-content/10" />
@@ -168,6 +172,49 @@ export default function SettingsModal({ open, onClose }: Props) {
       </div>
     </div>,
     document.body,
+  );
+}
+
+/* ─────────────────────────────────────────────────────────────
+ *  DISPLAY / PREVIEW
+ * ───────────────────────────────────────────────────────────── */
+
+function DisplaySettings() {
+  const enabled = useSettingsStore((s) => s.enableHoverPreview);
+  const setEnabled = useSettingsStore((s) => s.setEnableHoverPreview);
+
+  return (
+    <div>
+      <h3 className="flex items-center gap-1.5 text-sm font-semibold text-content">
+        <Maximize2 className="h-4 w-4 text-primary" />
+        Display / Preview
+      </h3>
+      <div className="mt-3 flex items-start gap-3 rounded-xl border border-content/10 bg-content/[0.03] p-3">
+        <span className="min-w-0 flex-1 text-xs leading-relaxed text-content/70">
+          <span id="hover-preview-label" className="block text-[13px] font-semibold text-content">
+            Pop-out hover preview
+          </span>
+          Hovering a card lifts it out of the grid at its true shape, so vertical videos and photos
+          aren't cropped. Off keeps the preview inside the card.
+        </span>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={enabled}
+          aria-labelledby="hover-preview-label"
+          onClick={() => setEnabled(!enabled)}
+          className={`relative mt-0.5 h-6 w-11 shrink-0 rounded-full transition-colors ${
+            enabled ? 'bg-primary' : 'bg-content/20'
+          }`}
+        >
+          <span
+            className={`absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${
+              enabled ? 'translate-x-5' : 'translate-x-0'
+            }`}
+          />
+        </button>
+      </div>
+    </div>
   );
 }
 

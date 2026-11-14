@@ -74,6 +74,13 @@ interface SettingsState {
   /** How much memory and CPU the thumbnail pipeline may use. */
   resourceMode: ResourceMode;
 
+  /**
+   * Hovering a library card pops it out of its grid slot at the media's
+   * natural aspect ratio. Off = the older in-slot (cropped) video preview.
+   */
+  enableHoverPreview: boolean;
+
+  setEnableHoverPreview: (on: boolean) => void;
   setResourceMode: (mode: ResourceMode) => void;
   setStealthShortcut: (combo: Combo) => void;
   setStealthActive: (on: boolean) => void;
@@ -90,7 +97,9 @@ export const useSettingsStore = create<SettingsState>()(
       stealthStyle: 'blackout',
       stealthOnBlur: false,
       resourceMode: 'save-ram',
+      enableHoverPreview: true,
 
+      setEnableHoverPreview: (on) => set({ enableHoverPreview: on }),
       setResourceMode: (mode) => set({ resourceMode: mode }),
       setStealthShortcut: (combo) => set({ stealthShortcut: combo }),
       setStealthActive: (on) => set({ isStealthActive: on }),
@@ -108,6 +117,7 @@ export const useSettingsStore = create<SettingsState>()(
         stealthStyle: s.stealthStyle,
         stealthOnBlur: s.stealthOnBlur,
         resourceMode: s.resourceMode,
+        enableHoverPreview: s.enableHoverPreview,
       }),
     },
   ),
