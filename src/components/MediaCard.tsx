@@ -1,6 +1,6 @@
 import { memo, useRef, useEffect, useState, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { Image as ImageIcon, Film, PlaySquare, Volume2, VolumeX, Plus, Play, Clock, Heart, ListPlus, Check, Tag, Hash, X, Lock } from 'lucide-react';
+import { Image as ImageIcon, Film, PlaySquare, Volume2, VolumeX, Plus, Play, Pause, Clock, Heart, ListPlus, Check, Tag, Hash, X, Lock } from 'lucide-react';
 import { useStore, normalizeTag } from '../store/useStore';
 import { useVaultStore } from '../store/useVaultStore';
 import { useSettingsStore } from '../store/useSettingsStore';
@@ -250,6 +250,11 @@ function MediaCard({ video }: Props) {
   const previewUrlRef = useRef<string | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewMuted, setPreviewMuted] = useState(true);
+  /* pop-out control bar */
+  const [previewPaused, setPreviewPaused] = useState(false);
+  const [previewTime, setPreviewTime] = useState(0);
+  const [previewDur, setPreviewDur] = useState(0);
+  const previewStartedRef = useRef(false);
 
   /*
    * Thumbnail extraction, scoped to the time this card is near the viewport.
@@ -365,6 +370,10 @@ function MediaCard({ video }: Props) {
     const el = previewVideoRef.current;
     if (el) { try { el.pause(); } catch { /* noop */ } }
     setPop(null);
+    setPreviewPaused(false);
+    setPreviewTime(0);
+    setPreviewDur(0);
+    previewStartedRef.current = false;
     setPreviewUrl(null);
     if (previewUrlRef.current) {
       URL.revokeObjectURL(previewUrlRef.current);
@@ -437,11 +446,34 @@ function MediaCard({ video }: Props) {
   /* The in-slot video only exists when the pop-out is not showing it. */
   const inlineVideo = !!previewUrl && !pop && !isImage;
 
-  /* Rendered in the card's corner normally, and on top of the pop-out while
+  /* ── pop-out control bar ── */
+  /* Until the file's own metadata loads, the extracted duration fills in. */
+  const barDur = previewDur || dur || 0;
+
+  const togglePreviewPlay = () => {
+    const el = previewVideoRef.current;
+    if (!el) return;
+    if (el.paused) el.play().catch(() => {});
+    else el.pause();
+  };
+
+  const seekPreview = (e: React.PointerEvent<HTMLDivElement>) => {
+    const el = previewVideoRef.current;
+    if (!el || !Number.isFinite(el.duration) || el.duration <= 0) return;
+    /* The rect is measured after the pop-out's scale, and so is clientX, so
+       the ratio is right without knowing the scale. */
+    const r = e.currentTarget.getBoundingClientRect();
+    const ratio = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+    el.currentTime = ratio * el.duration;
+    setPreviewTime(el.currentTime);
+  };
+
+  /* Rendered in the card's corner normally, and in the pop-out's corner while
      that is covering the card. Never both, so the button refs stay unique. */
   const actionButtons = (
     <>
-      {previewUrl && !isImage && (
+      {/* In-slot mode only — the pop-out has mute in its control bar. */}
+      {inlineVideo && (
         <button
           onClick={(e) => { e.stopPropagation(); setPreviewMuted((m) => !m); }}
           className="flex h-8 w-8 items-center justify-center rounded-full bg-black/60 text-white/90 backdrop-blur-sm transition hover:bg-black/90"
@@ -626,66 +658,148 @@ function MediaCard({ video }: Props) {
 
         {/*
           ── Pop-out hover preview ──
+          ONE floating box holds everything: the media, the action buttons and
+          the control bar. They are all children of the same element, so they
+          share its bounding box by construction — the bar sits at the bottom
+          of the natural-aspect frame and grows with it, instead of staying
+          behind at the edge of the card's cropped slot.
+
           Portalled and viewport-fixed, like the menus below: the shelf rails
           scroll horizontally, which makes them clip vertically too, so an
-          absolutely-positioned overlay inside the card would be cut off at
-          the rail's edge — exactly where a tall clip needs to grow.
+          absolutely-positioned box inside the card would be cut off at the
+          rail's edge — exactly where a tall clip needs to grow.
 
-          It is pointer-events-none so the cursor stays "on" the card
-          underneath and the hover survives. That would leave the card's
-          action buttons clickable but invisible beneath it, so they are
-          rendered again on top, at the same spot over the card's corner.
-          They are still this card's React children, so moving onto them does
-          not fire the card's mouseleave.
+          It takes pointer events, so the cursor can travel anywhere inside
+          the expanded frame to reach the controls. That does not end the
+          hover: a portal's content is still this card's React child, and
+          React's mouseleave follows the React tree — it fires only once the
+          cursor leaves both the card and this box. Clicks likewise bubble to
+          the card's onClick, so clicking the picture still opens the item.
         */}
         {pop && createPortal(
-          <>
+          <div
+            className={`fixed z-50 cursor-pointer overflow-hidden rounded-xl bg-black shadow-2xl shadow-black/60 ring-2 ring-white/20 transition-all duration-200 ease-out ${
+              popOpen ? 'pointer-events-auto scale-105 opacity-100' : 'pointer-events-none scale-100 opacity-0'
+            }`}
+            style={popOpen ? pop.to : pop.from}
+            /* The box covers the card, so in layout mode it has to be the drag handle too. */
+            draggable={layoutTarget}
+            onDragStart={
+              layoutTarget
+                ? (e) => {
+                    e.dataTransfer.setData(DND_MEDIA_ID, video.id);
+                    e.dataTransfer.effectAllowed = 'copy';
+                    /* Deferred: removing the element being dragged from inside
+                       its own dragstart cancels the drag. */
+                    setTimeout(stopPreview, 0);
+                  }
+                : undefined
+            }
+          >
+            {thumb && (
+              <img src={thumb} alt="" aria-hidden="true" draggable={false} className="absolute inset-0 h-full w-full object-cover" />
+            )}
+            {previewUrl && (isImage ? (
+              <img
+                src={previewUrl}
+                alt={video.title}
+                draggable={false}
+                onLoad={(e) => correctPopAspect(e.currentTarget.naturalWidth, e.currentTarget.naturalHeight)}
+                className="absolute inset-0 h-full w-full object-cover"
+              />
+            ) : (
+              <video
+                ref={previewVideoRef}
+                src={previewUrl}
+                autoPlay
+                muted={previewMuted}
+                loop
+                playsInline
+                className="absolute inset-0 h-full w-full object-cover"
+                onLoadedMetadata={(e) => {
+                  const el = e.currentTarget;
+                  correctPopAspect(el.videoWidth, el.videoHeight);
+                  if (Number.isFinite(el.duration)) setPreviewDur(el.duration);
+                }}
+                onCanPlay={(e) => {
+                  /* Only the first time: canplay fires again after every seek,
+                     and must not restart a preview the user has paused. */
+                  if (previewStartedRef.current) return;
+                  previewStartedRef.current = true;
+                  e.currentTarget.play().catch(() => {});
+                }}
+                onTimeUpdate={(e) => setPreviewTime(e.currentTarget.currentTime)}
+                onPlay={() => setPreviewPaused(false)}
+                onPause={() => setPreviewPaused(true)}
+              />
+            ))}
+
+            {/* ── Action buttons: top-right of the expanded frame ── */}
+            <div className="absolute right-2 top-2 z-10 flex items-center gap-1.5">{actionButtons}</div>
+
+            {/* ── Control bar: bottom edge of the expanded frame, full width ── */}
             <div
-              className={`pointer-events-none fixed z-50 overflow-hidden rounded-xl bg-black shadow-2xl shadow-black/60 ring-2 ring-white/20 transition-all duration-200 ease-out ${
-                popOpen ? 'scale-105 opacity-100' : 'scale-100 opacity-0'
-              }`}
-              style={popOpen ? pop.to : pop.from}
+              className="absolute inset-x-0 bottom-0 z-10 w-full cursor-default bg-gradient-to-t from-black/90 via-black/55 to-transparent px-2.5 pb-2 pt-8"
+              /* Using a control is not "open this item". */
+              onClick={(e) => e.stopPropagation()}
             >
-              {thumb && (
-                <img src={thumb} alt="" aria-hidden="true" className="absolute inset-0 h-full w-full object-cover" />
-              )}
-              {previewUrl && (isImage ? (
-                <img
-                  src={previewUrl}
-                  alt={video.title}
-                  onLoad={(e) => correctPopAspect(e.currentTarget.naturalWidth, e.currentTarget.naturalHeight)}
-                  className="absolute inset-0 h-full w-full object-cover"
-                />
-              ) : (
-                <video
-                  ref={previewVideoRef}
-                  src={previewUrl}
-                  autoPlay
-                  muted={previewMuted}
-                  loop
-                  playsInline
-                  className="absolute inset-0 h-full w-full object-cover"
-                  onLoadedMetadata={(e) => correctPopAspect(e.currentTarget.videoWidth, e.currentTarget.videoHeight)}
-                  onCanPlay={(e) => { e.currentTarget.play().catch(() => {}); }}
-                />
-              ))}
-              <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/40 to-transparent px-3 pb-2.5 pt-10">
+              {isImage ? (
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {!isImage && dur != null && dur > 0 && (
-                    <MetaChip><Clock className="h-3 w-3" />{formatDuration(dur)}</MetaChip>
-                  )}
                   {resolution && <MetaChip>{resolution}</MetaChip>}
                   <MetaChip>{formatRelative(video.lastModified)}</MetaChip>
                 </div>
-              </div>
+              ) : (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={togglePreviewPlay}
+                    disabled={!previewUrl}
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-white transition hover:bg-white/20 disabled:opacity-40"
+                    aria-label={previewPaused ? 'Play preview' : 'Pause preview'}
+                  >
+                    {previewPaused ? <Play className="ml-0.5 h-4 w-4 fill-current" /> : <Pause className="h-4 w-4 fill-current" />}
+                  </button>
+                  <button
+                    onClick={() => setPreviewMuted((m) => !m)}
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-white transition hover:bg-white/20"
+                    aria-label={previewMuted ? 'Unmute preview' : 'Mute preview'}
+                  >
+                    {previewMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+                  </button>
+
+                  {/* Timeline: click or drag to seek. The tall transparent
+                      hit area makes a 4px bar easy to grab. */}
+                  <div
+                    role="slider"
+                    aria-label="Seek preview"
+                    aria-valuemin={0}
+                    aria-valuemax={Math.round(barDur)}
+                    aria-valuenow={Math.round(previewTime)}
+                    className="group/seek flex h-7 min-w-0 flex-1 cursor-pointer touch-none items-center"
+                    onPointerDown={(e) => {
+                      if (e.button !== 0) return;
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      seekPreview(e);
+                    }}
+                    onPointerMove={(e) => {
+                      if (e.currentTarget.hasPointerCapture(e.pointerId)) seekPreview(e);
+                    }}
+                  >
+                    <div className="relative h-1 w-full overflow-hidden rounded-full bg-white/25 transition-[height] group-hover/seek:h-1.5">
+                      <div
+                        className="absolute inset-y-0 left-0 rounded-full bg-primary"
+                        style={{ width: `${barDur > 0 ? Math.min(100, (previewTime / barDur) * 100) : 0}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  <span className="shrink-0 whitespace-nowrap text-[11px] font-semibold tabular-nums text-white/90">
+                    {formatDuration(previewTime)}
+                    {barDur > 0 && <span className="text-white/55"> / {formatDuration(barDur)}</span>}
+                  </span>
+                </div>
+              )}
             </div>
-            <div
-              className="fixed z-[51] flex -translate-x-full items-center gap-1.5"
-              style={{ top: pop.from.top + 8, left: pop.from.left + pop.from.width - 8 }}
-            >
-              {actionButtons}
-            </div>
-          </>,
+          </div>,
           document.body,
         )}
 
