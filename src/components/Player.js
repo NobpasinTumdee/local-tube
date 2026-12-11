@@ -275,6 +275,30 @@ export default function Player() {
         el.currentTime = Math.max(0, Math.min(el.duration || 0, time));
         setCurrent(el.currentTime);
     }, []);
+    /*
+     * Drag-to-scrub. Playback pauses for the drag and resumes after it, the
+     * way YouTube does: seeking a *playing* video ten times a second stutters
+     * the audio and fights the decoder. `scrubTime` drives the time readout
+     * while dragging, so it tracks the pointer rather than the throttled seeks.
+     */
+    const [scrubTime, setScrubTime] = useState(null);
+    const resumeAfterScrubRef = useRef(false);
+    const onScrubStart = useCallback(() => {
+        const el = videoRef.current;
+        resumeAfterScrubRef.current = !!el && !el.paused && !el.ended;
+        el?.pause();
+    }, []);
+    const onScrubEnd = useCallback(() => {
+        const el = videoRef.current;
+        if (el && resumeAfterScrubRef.current)
+            el.play().catch(() => { });
+        resumeAfterScrubRef.current = false;
+    }, []);
+    /* A drag cannot survive the video changing underneath it. */
+    useEffect(() => {
+        setScrubTime(null);
+        resumeAfterScrubRef.current = false;
+    }, [src]);
     const togglePip = async () => {
         try {
             const el = videoRef.current;
@@ -359,10 +383,10 @@ export default function Player() {
                                         }, onClick: () => { const el = videoRef.current; el.paused ? el.play() : el.pause(); } }), isFull && countdown != null && nextVideo && (_jsx(CountdownOverlay, { seconds: countdown, total: COUNTDOWN_SECS, next: nextVideo, thumbnail: videoMeta[nextVideo.id]?.thumbnailUrl, onPlayNow: () => {
                                             clearCountdown();
                                             playVideo(nextVideo.id);
-                                        }, onCancel: clearCountdown })), isFull && countdown == null && (_jsxs("div", { className: `absolute inset-x-0 bottom-0 flex flex-col gap-1 bg-gradient-to-t from-black/80 to-transparent px-3 pb-2 pt-10 transition-opacity duration-300 ${showControls ? 'opacity-100' : 'pointer-events-none opacity-0'}`, children: [_jsx(Scrubber, { current: current, duration: duration, frames: scrubFrames, extracting: scrubLoading, onSeek: seekTo }), _jsxs("div", { className: "flex items-center gap-2", children: [_jsx("button", { onClick: () => { const el = videoRef.current; el.paused ? el.play() : el.pause(); }, className: "flex h-9 w-9 items-center justify-center rounded-full text-content/90 transition hover:bg-content/10", "aria-label": playing ? 'Pause' : 'Play', children: playing ? _jsx(PauseIcon, {}) : _jsx(PlayIcon, {}) }), _jsxs("div", { className: "group/vol flex items-center gap-1", children: [_jsx("button", { onClick: () => { const el = videoRef.current; el.muted = !el.muted; setMuted(el.muted); }, className: "flex h-9 w-9 items-center justify-center rounded-full text-content/90 transition hover:bg-content/10", "aria-label": "Mute", children: _jsx(VolumeIcon, { level: muted ? 0 : volume }) }), _jsx("input", { type: "range", min: "0", max: "1", step: "0.01", value: muted ? 0 : volume, onChange: (e) => { const v = parseFloat(e.target.value); setVolume(v); setMuted(v === 0); if (videoRef.current) {
+                                        }, onCancel: clearCountdown })), isFull && countdown == null && (_jsxs("div", { className: `absolute inset-x-0 bottom-0 flex flex-col gap-1 bg-gradient-to-t from-black/80 to-transparent px-3 pb-2 pt-10 transition-opacity duration-300 ${showControls ? 'opacity-100' : 'pointer-events-none opacity-0'}`, children: [_jsx(Scrubber, { current: current, duration: duration, src: src, frames: scrubFrames, extracting: scrubLoading, onSeek: seekTo, onScrubStart: onScrubStart, onScrubEnd: onScrubEnd, onScrubChange: setScrubTime }), _jsxs("div", { className: "flex items-center gap-2", children: [_jsx("button", { onClick: () => { const el = videoRef.current; el.paused ? el.play() : el.pause(); }, className: "flex h-9 w-9 items-center justify-center rounded-full text-content/90 transition hover:bg-content/10", "aria-label": playing ? 'Pause' : 'Play', children: playing ? _jsx(PauseIcon, {}) : _jsx(PlayIcon, {}) }), _jsxs("div", { className: "group/vol flex items-center gap-1", children: [_jsx("button", { onClick: () => { const el = videoRef.current; el.muted = !el.muted; setMuted(el.muted); }, className: "flex h-9 w-9 items-center justify-center rounded-full text-content/90 transition hover:bg-content/10", "aria-label": "Mute", children: _jsx(VolumeIcon, { level: muted ? 0 : volume }) }), _jsx("input", { type: "range", min: "0", max: "1", step: "0.01", value: muted ? 0 : volume, onChange: (e) => { const v = parseFloat(e.target.value); setVolume(v); setMuted(v === 0); if (videoRef.current) {
                                                                     videoRef.current.volume = v;
                                                                     videoRef.current.muted = v === 0;
-                                                                } }, className: "w-0 origin-left scale-x-0 opacity-0 transition-all group-hover/vol:w-20 group-hover/vol:scale-x-100 group-hover/vol:opacity-100" })] }), _jsxs("span", { className: "ml-1 text-xs tabular-nums text-content/70", children: [formatDuration(current), " / ", formatDuration(duration)] }), _jsx("div", { className: "flex-1" }), _jsx(PlayerGoLiveButton, {}), _jsx("button", { onClick: toggleAmbientMode, className: `flex h-9 w-9 items-center justify-center rounded-full transition hover:bg-content/10 ${isAmbientMode ? 'text-primary' : 'text-content/70 hover:text-content'}`, "aria-label": "Ambient glow", "aria-pressed": isAmbientMode, title: isAmbientMode ? 'Ambient glow: on' : 'Ambient glow: off', children: _jsx(Sparkles, { className: "h-5 w-5" }) }), _jsx("button", { onClick: toggleMiniPlayer, className: "flex h-9 w-9 items-center justify-center rounded-full text-content/70 transition hover:bg-content/10 hover:text-content", "aria-label": "Mini player (i)", title: "Mini player (i)", children: _jsx(MiniIcon, {}) }), _jsx("button", { onClick: togglePip, className: "flex h-9 w-9 items-center justify-center rounded-full text-content/70 transition hover:bg-content/10 hover:text-content", "aria-label": "Picture in Picture", children: _jsx(PipIcon, {}) }), _jsx("button", { onClick: () => void popOut(), className: `flex h-9 w-9 items-center justify-center rounded-full transition hover:bg-content/10 ${pipWindow ? 'text-primary' : 'text-content/70 hover:text-content'}`, "aria-label": pipWindow ? 'Close pop-out window' : 'Pop out (Document PiP)', title: pipSupported
+                                                                } }, className: "w-0 origin-left scale-x-0 opacity-0 transition-all group-hover/vol:w-20 group-hover/vol:scale-x-100 group-hover/vol:opacity-100" })] }), _jsxs("span", { className: "ml-1 text-xs tabular-nums text-content/70", children: [formatDuration(scrubTime ?? current), " / ", formatDuration(duration)] }), _jsx("div", { className: "flex-1" }), _jsx(PlayerGoLiveButton, {}), _jsx("button", { onClick: toggleAmbientMode, className: `flex h-9 w-9 items-center justify-center rounded-full transition hover:bg-content/10 ${isAmbientMode ? 'text-primary' : 'text-content/70 hover:text-content'}`, "aria-label": "Ambient glow", "aria-pressed": isAmbientMode, title: isAmbientMode ? 'Ambient glow: on' : 'Ambient glow: off', children: _jsx(Sparkles, { className: "h-5 w-5" }) }), _jsx("button", { onClick: toggleMiniPlayer, className: "flex h-9 w-9 items-center justify-center rounded-full text-content/70 transition hover:bg-content/10 hover:text-content", "aria-label": "Mini player (i)", title: "Mini player (i)", children: _jsx(MiniIcon, {}) }), _jsx("button", { onClick: togglePip, className: "flex h-9 w-9 items-center justify-center rounded-full text-content/70 transition hover:bg-content/10 hover:text-content", "aria-label": "Picture in Picture", children: _jsx(PipIcon, {}) }), _jsx("button", { onClick: () => void popOut(), className: `flex h-9 w-9 items-center justify-center rounded-full transition hover:bg-content/10 ${pipWindow ? 'text-primary' : 'text-content/70 hover:text-content'}`, "aria-label": pipWindow ? 'Close pop-out window' : 'Pop out (Document PiP)', title: pipSupported
                                                             ? pipWindow
                                                                 ? 'Close the pop-out window'
                                                                 : 'Pop out the player UI into a floating window'

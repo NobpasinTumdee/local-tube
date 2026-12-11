@@ -309,6 +309,33 @@ export default function Player() {
     setCurrent(el.currentTime);
   }, []);
 
+  /*
+   * Drag-to-scrub. Playback pauses for the drag and resumes after it, the
+   * way YouTube does: seeking a *playing* video ten times a second stutters
+   * the audio and fights the decoder. `scrubTime` drives the time readout
+   * while dragging, so it tracks the pointer rather than the throttled seeks.
+   */
+  const [scrubTime, setScrubTime] = useState<number | null>(null);
+  const resumeAfterScrubRef = useRef(false);
+
+  const onScrubStart = useCallback(() => {
+    const el = videoRef.current;
+    resumeAfterScrubRef.current = !!el && !el.paused && !el.ended;
+    el?.pause();
+  }, []);
+
+  const onScrubEnd = useCallback(() => {
+    const el = videoRef.current;
+    if (el && resumeAfterScrubRef.current) el.play().catch(() => {});
+    resumeAfterScrubRef.current = false;
+  }, []);
+
+  /* A drag cannot survive the video changing underneath it. */
+  useEffect(() => {
+    setScrubTime(null);
+    resumeAfterScrubRef.current = false;
+  }, [src]);
+
   const togglePip = async () => {
     try {
       const el = videoRef.current;
@@ -456,9 +483,13 @@ export default function Player() {
                 <Scrubber
                   current={current}
                   duration={duration}
+                  src={src}
                   frames={scrubFrames}
                   extracting={scrubLoading}
                   onSeek={seekTo}
+                  onScrubStart={onScrubStart}
+                  onScrubEnd={onScrubEnd}
+                  onScrubChange={setScrubTime}
                 />
 
                 {/* buttons */}
@@ -478,7 +509,7 @@ export default function Player() {
                   </div>
 
                   <span className="ml-1 text-xs tabular-nums text-content/70">
-                    {formatDuration(current)} / {formatDuration(duration)}
+                    {formatDuration(scrubTime ?? current)} / {formatDuration(duration)}
                   </span>
 
                   <div className="flex-1" />
