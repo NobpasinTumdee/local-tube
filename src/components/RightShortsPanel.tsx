@@ -100,7 +100,9 @@ export default function RightShortsPanel() {
       {/* ── The feed ──
           Keyed by source: changing folders should restart the feed rather
           than leave the previous folder's video on screen. */}
-      <div className="min-h-0 flex-1 p-2">
+      {/* A column flex box, so the player's own `flex-1` takes the full height
+          left under the header rather than relying on percentage heights. */}
+      <div className="flex min-h-0 flex-1 flex-col p-2">
         <ShortsPlayer key={sentinel} slot={SHORTS_PANEL_SLOT} sentinel={sentinel} variant="panel" />
       </div>
     </aside>

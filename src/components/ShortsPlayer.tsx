@@ -162,15 +162,27 @@ export default function ShortsPlayer({ slot, sentinel, onRegister, variant = 'ti
     <div
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
-      className="group relative flex h-full w-full items-center justify-center overflow-hidden rounded-xl bg-black ring-1 ring-content/10"
+      /*
+        Fills whatever it is given. `flex-1 min-h-0` covers the drawer (a
+        column flex parent); `h-full w-full` covers the grid slot (a stretched
+        grid item, whose height is definite). Either way this box is the size
+        of the space available, never the size of the video.
+      */
+      className="group relative h-full min-h-0 w-full flex-1 overflow-hidden rounded-xl bg-black ring-1 ring-content/10"
     >
       {/*
-        The 9:16 stage. `max-h-full`/`max-w-full` keep it inside whatever cell
-        the grid template hands us — in a wide cell it letterboxes on black
-        rather than stretching, which is what makes a landscape source still
-        read as a Short.
+        The stage pins to all four edges of that box. It used to be an
+        `aspect-[9/16] max-h-full max-w-full` box with no definite size of its
+        own, which left its dimensions to the <video>'s intrinsic size: a
+        small or unusually shaped source produced a small stage floating in
+        black, and the result changed from video to video.
+
+        The fit mode is now purely object-fit on the <video>, inside a box that
+        is always full size:
+          cover   — fills edge to edge, cropping what overflows (default)
+          contain — as large as fits with its native proportions, on black
       */}
-      <div className="relative aspect-[9/16] max-h-full max-w-full overflow-hidden">
+      <div className="absolute inset-0 overflow-hidden">
         {src ? (
           <video
             ref={videoRef}
@@ -179,7 +191,7 @@ export default function ShortsPlayer({ slot, sentinel, onRegister, variant = 'ti
             muted={muted}
             playsInline
             preload="auto"
-            className={`h-full w-full ${fit === 'cover' ? 'object-cover' : 'object-contain'}`}
+            className={`block h-full w-full ${fit === 'cover' ? 'object-cover' : 'object-contain'}`}
             onClick={togglePlay}
             onPlay={() => setPlaying(true)}
             onPause={() => setPlaying(false)}
@@ -341,7 +353,7 @@ export default function ShortsPlayer({ slot, sentinel, onRegister, variant = 'ti
         <button
           onClick={togglePlay}
           aria-label="Pause"
-          className="absolute bottom-3 left-3 flex h-8 w-8 items-center justify-center rounded-full bg-black/55 text-white/90 transition hover:bg-black/75"
+          className="absolute bottom-3 left-3 z-30 flex h-8 w-8 items-center justify-center rounded-full bg-black/55 text-white/90 transition hover:bg-black/75"
         >
           <Pause className="h-4 w-4" />
         </button>

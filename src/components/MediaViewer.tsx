@@ -138,7 +138,10 @@ export default function MediaViewer({ embedded = false }: { embedded?: boolean }
                 exit={{ opacity: 0, scale: 0.92 }}
                 transition={{ type: 'spring', damping: 28, stiffness: 340, mass: 0.7 }}
                 style={cfg.slotStyle(i)}
-                className="relative min-h-0 min-w-0"
+                /* h-full: the cell stretches to its grid track, and an
+                   explicit height keeps that definite for the h-full children
+                   (ShortsPlayer, MediaTile) inside Framer's layout wrapper. */
+                className="relative h-full min-h-0 w-full min-w-0"
               >
                 {/* A shorts:// id is a feed source, not a library file, so it
                     never reaches MediaTile's `videos.find`. */}
