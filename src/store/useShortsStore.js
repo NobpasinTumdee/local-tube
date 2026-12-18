@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { create } from 'zustand';
 import { useStore } from './useStore';
 import { getVaultHiddenIds } from '../hooks/useVaultGuard';
+import { buildDeck, deal } from '../utils/shortsDeck';
 /* ─────────────────────────────────────────────────────────────
  *  LOCAL SHORTS
  * ─────────────────────────────────────────────────────────────
@@ -24,11 +25,15 @@ import { getVaultHiddenIds } from '../hooks/useVaultGuard';
  *  Each slot owns its own queue, keyed by slot index + sentinel, so two
  *  feeds from the same folder cycle independently instead of playing in
  *  lockstep.
+ *
+ *  A queue is a shuffled DECK (see utils/shortsDeck): every eligible video
+ *  plays once per cycle before any repeats, the next cycle is reshuffled,
+ *  and the most recent plays are kept off the front of the new deck. None
+ *  of it is persisted — this store has no `persist` middleware on purpose,
+ *  so viewing order never reaches disk and every app start shuffles anew.
  * ───────────────────────────────────────────────────────────── */
 export const SHORTS_PREFIX = 'shorts://';
 const FOLDER_SEP = '|';
-/** Under this length a video counts as short regardless of its shape. */
-export const SHORT_MAX_SECONDS = 90;
 /** Builds the sentinel id for a feed slot. No folders = whole workspace. */
 export function shortsSlotId(folders = []) {
     return SHORTS_PREFIX + folders.map(encodeURIComponent).join(FOLDER_SEP);
@@ -59,32 +64,7 @@ export function shortsSourceLabel(sentinel) {
  */
 export const shortsSlotKey = (slot, sentinel) => `${slot}@${sentinel}`;
 const sentinelOfKey = (key) => key.slice(key.indexOf('@') + 1);
-/* ── queue building ── */
-/** Fisher-Yates on a copy. */
-function shuffle(items) {
-    const out = items.slice();
-    for (let i = out.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [out[i], out[j]] = [out[j], out[i]];
-    }
-    return out;
-}
-/**
- * Does this look like a Short?
- *
- * Portrait shape is the strongest signal, duration the fallback. Both come
- * from `videoMeta`, which is filled in lazily when a card renders its
- * thumbnail — so for a library the user has not scrolled through yet, most
- * entries are simply unknown. Unknown must not mean excluded, hence the
- * tiering in generateShortsQueue rather than a hard filter.
- */
-function looksShort(meta) {
-    if (!meta)
-        return false;
-    if (meta.width && meta.height && meta.height > meta.width)
-        return true;
-    return meta.duration != null && meta.duration > 0 && meta.duration <= SHORT_MAX_SECONDS;
-}
+/* ── candidate pool ── */
 /** True when `path` is inside one of the source folder subtrees. */
 function inSources(parentPath, folders) {
     if (folders.length === 0)
@@ -92,27 +72,35 @@ function inSources(parentPath, folders) {
     return folders.some((f) => f === '' || parentPath === f || parentPath.startsWith(`${f}/`));
 }
 /**
- * Builds a randomized queue of media ids.
+ * Every video a feed over `sourceFolders` may play right now: all videos in
+ * the workspace (or in those folder subtrees, nested folders included),
+ * minus anything the locked vault hides.
  *
- * Preferred (portrait or short) entries are shuffled to the front and
- * everything else is shuffled behind them, so the feed opens with real
- * Shorts where the library has them but never dead-ends on a library whose
- * dimensions have not been probed yet.
+ * Read fresh on every pick, not only when a deck is dealt, so a file that is
+ * vaulted, deleted or re-scanned away mid-deck is skipped at once.
  *
- * @param sourceFolders Restrict to these folder subtrees. Empty/omitted =
- *                      the whole active workspace.
+ * Deliberately unweighted. This used to put "looks like a Short" videos
+ * (portrait, or ≤ 90 s) at the front of every deck. But that is only known
+ * for files whose thumbnail has been generated — the ones the user has
+ * already scrolled past in the library — so each new deck opened with the
+ * same small, familiar set, and the rest of the library rarely surfaced.
+ * That was the "stuck in a pattern" feeling.
  */
-export function generateShortsQueue(sourceFolders = []) {
-    const { videos, videoMeta } = useStore.getState();
+export function eligibleShorts(sourceFolders = []) {
+    const { videos } = useStore.getState();
     /* A locked vault must not leak into a random feed — that is exactly the
        surface it exists to stay out of. */
     const hidden = getVaultHiddenIds();
-    const pool = videos.filter((v) => v.mediaType === 'video' && !hidden.has(v.id) && inSources(v.parentPath, sourceFolders));
-    const preferred = [];
-    const rest = [];
-    for (const v of pool)
-        (looksShort(videoMeta[v.id]) ? preferred : rest).push(v.id);
-    return [...shuffle(preferred), ...shuffle(rest)];
+    const pool = [];
+    for (const v of videos) {
+        if (v.mediaType === 'video' && !hidden.has(v.id) && inSources(v.parentPath, sourceFolders))
+            pool.push(v.id);
+    }
+    return pool;
+}
+/** A freshly shuffled deck over the source (kept for existing callers). */
+export function generateShortsQueue(sourceFolders = []) {
+    return buildDeck(eligibleShorts(sourceFolders), [], 0);
 }
 /** Slot index reserved for the right-hand drawer (never a real grid cell). */
 export const SHORTS_PANEL_SLOT = -1;
@@ -135,22 +123,22 @@ export const useShortsStore = create()((set, get) => ({
     setPanelFolders: (folders) => set({ panelFolders: [...new Set(folders)] }),
     setFit: (fit) => set({ fit }),
     getNextShort: (slotKey) => {
-        const folders = shortsFolders(sentinelOfKey(slotKey));
-        let queue = get().queues[slotKey] ?? [];
+        const pool = eligibleShorts(shortsFolders(sentinelOfKey(slotKey)));
         const playing = get().current[slotKey] ?? null;
-        if (queue.length === 0)
-            queue = generateShortsQueue(folders);
-        if (queue.length === 0) {
+        const past = get().history[slotKey] ?? [];
+        /* What this slot showed most recently, newest last — kept off the front
+           of the next deck so a cycle boundary cannot bounce it straight back. */
+        const recent = playing ? [...past, playing] : past;
+        const { next, deck: remaining } = deal(get().queues[slotKey] ?? [], pool, playing, recent, HISTORY_LIMIT);
+        if (next == null) {
             set((s) => ({ current: { ...s.current, [slotKey]: null }, queues: { ...s.queues, [slotKey]: [] } }));
             return null;
         }
-        /* A reshuffled queue can start on the video that just finished. With more
-           than one candidate, skip it rather than repeat immediately. */
-        let idx = 0;
-        if (queue.length > 1 && queue[0] === playing)
-            idx = 1;
-        const next = queue[idx];
-        const remaining = queue.slice(0, idx).concat(queue.slice(idx + 1));
+        /* Only one video in the source: it replays, which beats a dead feed. */
+        if (next === playing) {
+            set((s) => ({ queues: { ...s.queues, [slotKey]: remaining } }));
+            return next;
+        }
         set((s) => {
             /* Bounded: an endless feed left running would otherwise grow this
                array for as long as the app is open. */
@@ -164,9 +152,14 @@ export const useShortsStore = create()((set, get) => ({
         return next;
     },
     getPrevShort: (slotKey) => {
-        const past = get().history[slotKey] ?? [];
-        if (past.length === 0)
+        /* Skip back over anything that has since been vaulted or removed —
+           Previous must not be a way around the vault. */
+        const eligible = new Set(eligibleShorts(shortsFolders(sentinelOfKey(slotKey))));
+        const past = (get().history[slotKey] ?? []).filter((id) => eligible.has(id));
+        if (past.length === 0) {
+            set((s) => ({ history: { ...s.history, [slotKey]: [] } }));
             return null;
+        }
         const prev = past[past.length - 1];
         const playing = get().current[slotKey] ?? null;
         set((s) => ({

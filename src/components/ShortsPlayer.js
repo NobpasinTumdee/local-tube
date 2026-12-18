@@ -50,7 +50,18 @@ export default function ShortsPlayer({ slot, sentinel, onRegister, variant = 'ti
     const item = useMemo(() => videos.find((v) => v.id === currentId) ?? null, [videos, currentId]);
     const isFavorite = !!currentId && favorites.includes(currentId);
     const next = useCallback(() => {
-        getNextShort(slotKey);
+        const before = useShortsStore.getState().current[slotKey] ?? null;
+        const id = getNextShort(slotKey);
+        /* A one-video source deals the same id again. The store value does not
+           change, so nothing re-renders — restart the element by hand or the
+           feed sits on the last frame forever. */
+        if (id && id === before) {
+            const el = videoRef.current;
+            if (el) {
+                el.currentTime = 0;
+                el.play().catch(() => { });
+            }
+        }
     }, [getNextShort, slotKey]);
     const prev = useCallback(() => {
         getPrevShort(slotKey);
@@ -61,6 +72,12 @@ export default function ShortsPlayer({ slot, sentinel, onRegister, variant = 'ti
         if (!currentId)
             next();
     }, [currentId, next]);
+    /* The current id no longer resolves (file removed, library re-scanned):
+       move on instead of sitting on "No videos in this source". */
+    useEffect(() => {
+        if (currentId && !item)
+            next();
+    }, [currentId, item, next]);
     /* Forget this slot's queue when the tile goes away, so a later feed in the
        same cell starts from a new shuffle instead of the old leftovers. */
     useEffect(() => () => releaseSlot(slotKey), [releaseSlot, slotKey]);
